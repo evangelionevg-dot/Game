@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Велокурьер Доставки — Раннер</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+        }
+
+        body {
+            background: #1a1c23;
+            color: #fff;
+            font-family: Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        #gameContainer {
+            position: relative;
+            width: 100%;
+            max-width: 480px;
+            height: 100vh;
+            max-height: 850px;
+            background: #2c303a;
+            overflow: hidden;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        #hud {
+            position: absolute;
+            top: 14px;
+            left: 14px;
+            right: 14px;
+            display: flex;
+            justify-content: space-between;
+            z-index: 5;
+        }
+
+        .badge {
+            background: rgba(20, 22, 28, 0.82);
+            padding: 8px 14px;
+            border-radius: 14px;
+            font-size: 18px;
+            font-weight: 700;
+        }
+
+        #hearts {
+            font-size: 20px;
+        }
+
+        #overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(18, 20, 26, 0.86);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            padding: 24px;
+            z-index: 10;
+        }
+
+        #overlay.hidden {
+            display: none;
+        }
+
+        h1 {
+            font-size: 28px;
+            margin-bottom: 10px;
+            color: #ffcc00;
+        }
+
+        p {
+            font-size: 15px;
+            color: #d0d4dc;
+            margin-bottom: 20px;
+            line-height: 1.45;
+        }
+
+        .stats {
+            font-size: 20px;
+            font-weight: 700;
+            margin-bottom: 22px;
+        }
+
+        .btn {
+            background: #ffcc00;
+            color: #1a1c23;
+            border: none;
+            padding: 14px 28px;
+            font-size: 17px;
+            font-weight: 800;
+            border-radius: 14px;
+            cursor: pointer;
+            margin: 6px;
+            width: 240px;
+        }
+
+        .btn-secondary {
+            background: #2ea6ff;
+            color: #fff;
+        }
+    </style>
+</head>
+
+<body>
+
+<div id="gameContainer">
+
+    <div id="hud">
+        <div id="hearts" class="badge">❤️❤️❤️</div>
+        <div id="scoreBox" class="badge">Очки: 0</div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="overlay">
+        <h1 id="overlayTitle">Велокурьер 🚲</h1>
+
+        <p id="overlayDesc">
+            Свайпай влево/вправо или жми стрелки ◀ ▶.<br>
+            Объезжай люки и трамваи, собирай заказы!
+        </p>
+
+        <div id="finalStats" class="stats" style="display:none;"></div>
+
+        <button id="startBtn" class="btn">Поехали!</button>
+
+        <button id="shareBtn" class="btn btn-secondary" style="display:none;">
+            Поделиться с друзьями
+        </button>
+    </div>
+
+</div>
+
+<script>
+
+// Telegram WebApp
+
+const tg = window.Telegram && window.Telegram.WebApp;
+
+if (tg) {
+    tg.ready();
+    tg.expand();
+}
+
+// Элементы игры
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const container = document.getElementById('gameContainer');
+const heartsEl = document.getElementById('hearts');
+const scoreEl = document.getElementById('scoreBox');
+
+const overlay = document.getElementById('overlay');
+const overlayTitle = document.getElementById('overlayTitle');
+const overlayDesc = document.getElementById('overlayDesc');
+
+const finalStats = document.getElementById('finalStats');
+const startBtn = document.getElementById('startBtn');
+const shareBtn = document.getElementById('shareBtn');
+
+// Размеры экрана
+
+let W = 0;
+let H = 0;
+
+function resize() {
+    W = container.clientWidth;
+    H = container.clientHeight;
+
+    canvas.width = W;
+    canvas.height = H;
+}
+
+window.addEventListener('resize', resize);
+resize();
+
+// Настройки игры
+
+const LANES = 4;
+
+let gameRunning = false;
+let score = 0;
+
+let bestScore = Number(localStorage.getItem('courier_best') || 0);
+
+let lives = 3;
+let speed = 5;
+let roadOffset = 0;
+let invulnTimer = 0;
+
+const player = {
+    lane: 1,
+    x: 0,
+    width: 38,
+    height: 58
+};
+
+let entities = [];
+let scenery = [];
+
+let spawnTimer = 0;
+let tramTimer = 0;
+let sceneryTimer = 0;
+
+const FOOD_ITEMS = ['🍕', '🍔', '🍣', '☕', '🥡', '🍩'];
+
+const PEDESTRIANS = ['🚶', '🚶‍♀️', '🧍', '🐕'];
+
+const BUILDING_COLORS = [
+    '#c98a5b',
+    '#d9a773',
+    '#8c9ba5',
+    '#b56e5c',
+    '#c2b280'
+];
+// Геометрия дороги
+
+function getRoadGeometry() {
+    const sidewalkW = W * 0.16;
+    const roadX = sidewalkW;
+    const roadW = W - sidewalkW * 2;
+    const laneW = roadW / LANES;
+
+    return {
+        sidewalkW,
+        roadX,
+        roadW,
+        laneW
+    };
+}
+
+function getLaneCenter(laneIndex) {
+    const { roadX, laneW } = getRoadGeometry();
+
+    return roadX + laneW * (laneIndex + 0.5);
+}
+
+// Обновление интерфейса
+
+function updateHUD() {
+    heartsEl.textContent =
+        '❤️'.repeat(Math.max(0, lives)) +
+        '🖤'.repeat(Math.max(0, 3 - lives));
+
+    scoreEl.textContent = `Очки: ${Math.floor(score)}`;
+}
+
+// Перезапуск игры
+
+function resetGame() {
+    score = 0;
+    lives = 3;
+    speed = 5.2;
+    invulnTimer = 0;
+
+    player.lane = 1;
+    player.x = getLaneCenter(player.lane);
+
+    entities = [];
+    scenery = [];
+
+    spawnTimer = 0;
+    tramTimer = 90;
+    sceneryTimer = 0;
+
+    for (let y = -100; y < H + 100; y += 130) {
+        spawnSceneryAt(y);
+    }
+
+    updateHUD();
+
+    overlay.classList.add('hidden');
+
+    gameRunning = true;
+
+    requestAnimationFrame(loop);
+}
+
+// Создание декораций
+
+function spawnSceneryAt(yPos) {
+    ['left', 'right'].forEach(side => {
+        scenery.push({
+            type: 'building',
+            side,
+            y: yPos,
+            h: 110 + Math.random() * 40,
+            color: BUILDING_COLORS[
+                Math.floor(Math.random() * BUILDING_COLORS.length)
+            ]
+        });
+
+        if (Math.random() < 0.75) {
+            scenery.push({
+                type: 'pedestrian',
+                side,
+                y: yPos + 30 + Math.random() * 60,
+                emoji: PEDESTRIANS[
+                    Math.floor(Math.random() * PEDESTRIANS.length)
+                ],
+                walkDir: Math.random() < 0.5 ? 0.6 : -0.4
+            });
+        }
+    });
+}
+
+// Создание препятствий и еды
+
+function spawnEntity() {
+    const isFood = Math.random() < 0.52;
+
+    if (isFood) {
+        const lane = Math.floor(Math.random() * LANES);
+
+        entities.push({
+            kind: 'food',
+            lane,
+            y: -50,
+            w: 32,
+            h: 32,
+            emoji: FOOD_ITEMS[
+                Math.floor(Math.random() * FOOD_ITEMS.length)
+            ]
+        });
+
+    } else {
+        const lane = Math.floor(Math.random() * 3);
+
+        const obsTypes = [
+            { emoji: '🕳️', label: 'люк' },
+            { emoji: '🚧', label: 'барьер' },
+            { emoji: '💧', label: 'лужа' }
+        ];
+
+        const chosen = obsTypes[
+            Math.floor(Math.random() * obsTypes.length)
+        ];
+
+        entities.push({
+            kind: 'obstacle',
+            lane,
+            y: -50,
+            w: 38,
+            h: 34,
+            emoji: chosen.emoji
+        });
+    }
+}
+
+// Создание трамвая
+
+function spawnTram() {
+    const oncoming = Math.random() < 0.65;
+
+    entities.push({
+        kind: 'tram',
+        lane: 3,
+        y: oncoming ? -220 : H + 220,
+        w: 44,
+        h: 175,
+        vy: oncoming ? speed * 1.45 : -speed * 0.65
+    });
+}
+
+// Управление игроком
+
+function movePlayer(dir) {
+    if (!gameRunning) return;
+
+    const nextLane = player.lane + dir;
+
+    if (nextLane >= 0 && nextLane < LANES) {
+        player.lane = nextLane;
+
+        if (tg && tg.HapticFeedback) {
+            tg.HapticFeedback.selectionChanged();
+        }
+    }
+}
+
+// Управление клавиатурой
+
+window.addEventListener('keydown', (e) => {
+    if (
+        e.key === 'ArrowLeft' ||
+        e.key === 'a' ||
+        e.key === 'A'
+    ) {
+        movePlayer(-1);
+    }
+
+    if (
+        e.key === 'ArrowRight' ||
+        e.key === 'd' ||
+        e.key === 'D'
+    ) {
+        movePlayer(1);
+    }
+});
+
+// Управление свайпами
+
+let touchStartX = 0;
+let touchStartY = 0;
+
+container.addEventListener('touchstart', (e) => {
+    if (!gameRunning) return;
+
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+}, { passive: true });
+
+container.addEventListener('touchend', (e) => {
+    if (!gameRunning) return;
+
+    const dx = e.changedTouches[0].clientX - touchStartX;
+
+    if (Math.abs(dx) > 25) {
+        movePlayer(dx > 0 ? 1 : -1);
+    } else {
+        movePlayer(touchStartX > W / 2 ? 1 : -1);
+    }
+}, { passive: true });
+// Завершение игры
+
+function gameOver() {
+    gameRunning = false;
+
+    const finalVal = Math.floor(score);
+
+    if (finalVal > bestScore) {
+        bestScore = finalVal;
+        localStorage.setItem('courier_best', bestScore);
+    }
+
+    if (tg && tg.HapticFeedback) {
+        tg.HapticFeedback.notificationOccurred('error');
+    }
+
+    overlayTitle.textContent = 'Смена окончена!';
+
+    overlayDesc.textContent =
+        'Трамваи и открытые люки не прощают ошибок. Попробуешь побить рекорд?';
+
+    finalStats.style.display = 'block';
+
+    finalStats.innerHTML =
+        `Твой счёт: ${finalVal} 🏆<br>Рекорд: ${bestScore}`;
+
+    startBtn.textContent = 'Ещё раз';
+
+    shareBtn.style.display = 'inline-block';
+
+    overlay.classList.remove('hidden');
+}
+
+// Отрисовка фона
+
+function drawBackground() {
+    const {
+        sidewalkW,
+        roadX,
+        roadW,
+        laneW
+    } = getRoadGeometry();
+
+    // Асфальт
+
+    ctx.fillStyle = '#363b47';
+    ctx.fillRect(roadX, 0, roadW, H);
+
+    // Трамвайная полоса
+
+    const tramLaneX = roadX + laneW * 3;
+
+    ctx.fillStyle = '#2d313b';
+    ctx.fillRect(tramLaneX, 0, laneW, H);
+
+    // Рельсы
+
+    ctx.strokeStyle = '#8b95a5';
+    ctx.lineWidth = 3;
+
+    const railOffset = laneW * 0.28;
+
+    ctx.beginPath();
+
+    ctx.moveTo(tramLaneX + railOffset, 0);
+    ctx.lineTo(tramLaneX + railOffset, H);
+
+    ctx.moveTo(tramLaneX + laneW - railOffset, 0);
+    ctx.lineTo(tramLaneX + laneW - railOffset, H);
+
+    ctx.stroke();
+
+    // Шпалы
+
+    ctx.fillStyle = '#22252d';
+
+    for (
+        let y = (roadOffset % 24) - 24;
+        y < H;
+        y += 24
+    ) {
+        ctx.fillRect(
+            tramLaneX + 6,
+            y,
+            laneW - 12,
+            5
+        );
+    }
+
+    // Разметка полос
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 2;
+
+    ctx.setLineDash([22, 22]);
+    ctx.lineDashOffset = -roadOffset;
+
+    for (let i = 1; i < LANES; i++) {
+        const lx = roadX + laneW * i;
+
+        ctx.beginPath();
+        ctx.moveTo(lx, 0);
+        ctx.lineTo(lx, H);
+        ctx.stroke();
+    }
+
+    ctx.setLineDash([]);
+
+    // Тротуары
+
+    ctx.fillStyle = '#7c828d';
+
+    ctx.fillRect(0, 0, sidewalkW, H);
+    ctx.fillRect(W - sidewalkW, 0, sidewalkW, H);
+
+    // Поребрики
+
+    ctx.fillStyle = '#aeb4be';
+
+    ctx.fillRect(sidewalkW - 4, 0, 4, H);
+    ctx.fillRect(W - sidewalkW, 0, 4, H);
+
+    // Дома и пешеходы
+
+    scenery.forEach(item => {
+        if (item.type === 'building') {
+            const bw = sidewalkW * 0.56;
+
+            const bx = item.side === 'left'
+                ? 0
+                : W - bw;
+
+            ctx.fillStyle = item.color;
+
+            ctx.fillRect(
+                bx,
+                item.y,
+                bw,
+                item.h
+            );
+
+            ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+            ctx.lineWidth = 2;
+
+            ctx.strokeRect(
+                bx,
+                item.y,
+                bw,
+                item.h
+            );
+
+            // Окна домов
+
+            ctx.fillStyle = '#ffe999';
+
+            for (
+                let wy = item.y + 14;
+                wy < item.y + item.h - 20;
+                wy += 26
+            ) {
+                ctx.fillRect(
+                    bx + 8,
+                    wy,
+                    bw - 16,
+                    12
+                );
+            }
+
+        } else if (item.type === 'pedestrian') {
+            const px = item.side === 'left'
+                ? sidewalkW * 0.76
+                : W - sidewalkW * 0.76;
+
+            ctx.font = '22px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            ctx.fillText(
+                item.emoji,
+                px,
+                item.y
+            );
+        }
+    });
+}
+
+// Отрисовка велосипедиста
+
+function drawPlayer() {
+    const py = H - 115;
+
+    if (
+        invulnTimer > 0 &&
+        Math.floor(invulnTimer / 5) % 2 === 0
+    ) {
+        return;
+    }
+
+    ctx.save();
+
+    ctx.translate(player.x, py);
+
+    // Колёса велосипеда
+
+    ctx.fillStyle = '#111';
+
+    ctx.fillRect(-4, -28, 8, 14);
+    ctx.fillRect(-4, 14, 8, 14);
+
+    // Рама и руль
+
+    ctx.strokeStyle = '#ffd000';
+    ctx.lineWidth = 4;
+
+    ctx.beginPath();
+
+    ctx.moveTo(0, -22);
+    ctx.lineTo(0, 20);
+
+    ctx.moveTo(-14, -12);
+    ctx.lineTo(14, -12);
+
+    ctx.stroke();
+
+    // Курьер
+
+    ctx.fillStyle = '#ff6b00';
+
+    ctx.beginPath();
+    ctx.roundRect(-13, -8, 26, 18, 6);
+    ctx.fill();
+
+    // Термосумка
+
+    ctx.fillStyle = '#ffcc00';
+
+    ctx.beginPath();
+    ctx.roundRect(-14, 4, 28, 22, 5);
+    ctx.fill();
+
+    ctx.strokeStyle = '#1a1c23';
+    ctx.lineWidth = 1.5;
+
+    ctx.strokeRect(-14, 4, 28, 22);
+
+    // Шлем
+
+    ctx.fillStyle = '#222';
+
+    ctx.beginPath();
+    ctx.arc(0, -10, 8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+}
+
+// Отрисовка препятствий, еды и трамваев
+
+function drawEntities() {
+    entities.forEach(ent => {
+        const x = getLaneCenter(ent.lane);
+
+        if (ent.kind === 'tram') {
+            ctx.save();
+
+            ctx.translate(x, ent.y);
+
+            // Корпус трамвая
+
+            ctx.fillStyle = '#d93829';
+
+            ctx.beginPath();
+
+            ctx.roundRect(
+                -ent.w / 2,
+                -ent.h / 2,
+                ent.w,
+                ent.h,
+                8
+            );
+
+            ctx.fill();
+
+            // Окна
+
+            ctx.fillStyle = '#f2ece1';
+
+            ctx.fillRect(
+                -ent.w / 2 + 5,
+                -ent.h / 2 + 12,
+                ent.w - 10,
+                ent.h - 24
+            );
+
+            // Детали
+
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth = 2;
+
+            ctx.strokeRect(-10, -20, 20, 40);
+
+            // Фары
+
+            ctx.fillStyle = '#fff59d';
+
+            ctx.fillRect(-14, ent.h / 2 - 5, 8, 5);
+            ctx.fillRect(6, ent.h / 2 - 5, 8, 5);
+
+            ctx.restore();
+
+        } else {
+            ctx.font = '30px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            ctx.fillText(ent.emoji, x, ent.y);
+        }
+    });
+}
+// Обновление игры
+
+function update() {
+    speed += 0.0012;
+    score += speed * 0.04;
+    roadOffset += speed;
+
+    if (invulnTimer > 0) {
+        invulnTimer--;
+    }
+
+    // Перемещение курьера
+
+    const targetX = getLaneCenter(player.lane);
+
+    player.x += (targetX - player.x) * 0.24;
+
+    // Спавн декораций
+
+    sceneryTimer += speed;
+
+    if (sceneryTimer >= 130) {
+        sceneryTimer = 0;
+        spawnSceneryAt(-140);
+    }
+
+    scenery.forEach(item => {
+        item.y += speed + (item.walkDir || 0);
+    });
+
+    scenery = scenery.filter(item => item.y < H + 180);
+
+    // Спавн препятствий
+
+    spawnTimer++;
+
+    const spawnInterval = Math.max(
+        26,
+        Math.floor(62 - speed * 2.5)
+    );
+
+    if (spawnTimer >= spawnInterval) {
+        spawnTimer = 0;
+        spawnEntity();
+    }
+
+    // Спавн трамваев
+
+    tramTimer--;
+
+    if (tramTimer <= 0) {
+        spawnTram();
+
+        tramTimer = Math.max(
+            110,
+            Math.floor(230 - speed * 6)
+        );
+    }
+
+    // Проверка столкновений
+
+    const py = H - 115;
+
+    for (let i = entities.length - 1; i >= 0; i--) {
+        const ent = entities[i];
+
+        ent.y += ent.kind === 'tram' ? ent.vy : speed;
+
+        const ex = getLaneCenter(ent.lane);
+
+        const hitX = Math.abs(player.x - ex) <
+            (player.width + ent.w) * 0.42;
+
+        const hitY = Math.abs(py - ent.y) <
+            (player.height + ent.h) * 0.42;
+
+        if (hitX && hitY) {
+            if (ent.kind === 'food') {
+                score += 25;
+
+                if (tg && tg.HapticFeedback) {
+                    tg.HapticFeedback.impactOccurred('light');
+                }
+
+                entities.splice(i, 1);
+                continue;
+
+            } else if (invulnTimer <= 0) {
+                lives--;
+                invulnTimer = 75;
+
+                if (tg && tg.HapticFeedback) {
+                    tg.HapticFeedback.impactOccurred('heavy');
+                }
+
+                if (ent.kind !== 'tram') {
+                    entities.splice(i, 1);
+                }
+
+                updateHUD();
+
+                if (lives <= 0) {
+                    gameOver();
+                    return;
+                }
+            }
+        }
+
+        // Удаление объектов за экраном
+
+        if (ent.y > H + 260 || ent.y < -300) {
+            entities.splice(i, 1);
+        }
+    }
+
+    updateHUD();
+}
+
+// Главный игровой цикл
+
+function loop() {
+    if (!gameRunning) return;
+
+    ctx.clearRect(0, 0, W, H);
+
+    update();
+
+    drawBackground();
+    drawEntities();
+    drawPlayer();
+
+    requestAnimationFrame(loop);
+}
+
+// Кнопка запуска игры
+
+startBtn.addEventListener('click', resetGame);
+
+// Кнопка поделиться
+
+shareBtn.addEventListener('click', () => {
+    const text =
+        `Я набрал ${Math.floor(score)} очков в игре про велокурьера! Сможешь больше? 🚲🍕`;
+
+    const shareUrl =
+        `https://t.me/share/url?url=${encodeURIComponent(window.location.href)}&text=${encodeURIComponent(text)}`;
+
+    if (tg && tg.openTelegramLink) {
+        tg.openTelegramLink(shareUrl);
+    } else {
+        window.open(shareUrl, '_blank');
+    }
+});
+
+</script>
+
+</body>
+</html>
